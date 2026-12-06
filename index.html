@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Greeting Stick Friends</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#1a1a2e;display:flex;align-items:center;justify-content:center;height:100vh;font-family:'Segoe UI',sans-serif;color:#fff;overflow:hidden}
+canvas{display:block;border:2px solid rgba(255,215,0,0.2);border-radius:8px}
+#ui{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.screen{display:none;flex-direction:column;align-items:center;gap:18px;text-align:center;background:rgba(10,10,30,0.92);padding:40px 50px;border-radius:20px;border:2px solid rgba(255,215,0,0.4);pointer-events:all;max-width:420px}
+.screen.active{display:flex}
+h1{font-size:2rem;color:#ffd700;text-shadow:0 0 20px rgba(255,215,0,0.6)}
+h2{font-size:1.8rem;color:#ffd700}
+p{font-size:0.95rem;color:#ccc;line-height:1.7}
+button{padding:12px 36px;font-size:1.1rem;border:none;border-radius:30px;background:linear-gradient(135deg,#ffd700,#ff8c00);color:#1a1a2e;font-weight:bold;cursor:pointer;transition:transform .1s,box-shadow .1s;box-shadow:0 4px 15px rgba(255,215,0,0.3)}
+button:hover{transform:scale(1.05);box-shadow:0 6px 20px rgba(255,215,0,0.5)}
+.score-big{font-size:3rem;color:#ffd700;font-weight:bold}
+.hint-box{background:rgba(255,255,255,0.08);padding:14px 20px;border-radius:10px;font-size:0.9rem;line-height:1.9;color:#ddd}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="scr-title" class="screen active">
+    <h1>Greeting<br>Stick Friends</h1>
+    <p>棒人間たちに挨拶して仲良くなろう！<br>制限時間内にできるだけ多くのなかよし度を稼げ！</p>
+    <div class="hint-box">
+      WASD / 矢印キー ： 移動<br>
+      スペース ： 挨拶する（範囲内の相手に有効）<br>
+      制限時間 ： 60秒
+    </div>
+    <button id="btn-start">ゲームスタート</button>
+  </div>
+  <div id="scr-result" class="screen">
+    <h2>ゲーム終了！</h2>
+    <div class="score-big" id="final-score">0点</div>
+    <p id="result-msg"></p>
+    <button id="btn-retry">もう一度遊ぶ</button>
+  </div>
+</div>
+
+<script>
+// ─── Canvas setup ───────────────────────────────────────────────────
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const W = 800, H = 560;
+cv.width = W; cv.height = H;
+
+// ─── Globals ────────────────────────────────────────────────────────
+let state = 'title';
+let player, npcs, timer, score, greetCD, keys;
+let particles = [], bubbles = [];
+let lastTs = 0, timerAcc = 0;
+
+const NPC_COLORS = ['#ff6b6b','#4ecdc4','#45b7d1','#96ceb4','#dda0dd','#98d8c8','#f7dc6f','#bb8fce','#f1948a','#7ed6df'];
+const GREETS    = ['こんにちは！','やあ！','ハロー！','ヨ！','どうも！','いぇーい！'];
+const RESPS     = ['やっほー！','ハーイ！','こんちゃ！','わーい！','なかよし！','うれしい！'];
+
+// ─── Init ───────────────────────────────────────────────────────────
+function init() {
+  player = { x:W/2, y:H/2, greeting:false, gT:0 };
+  npcs = [];
+  for (let i = 0; i < 9; i++) {
+    let x, y;
+    do { x = 70 + Math.random()*(W-140); y = 80 + Math.random()*(H-160); }
+    while (dist(x,y,W/2,H/2) < 120);
+    npcs.push({ x, y, color:NPC_COLORS[i], friendship:0, max:3,
+                greeting:false, gT:0, angle:Math.random()*Math.PI*2, wT:0 });
+  }
+  timer=60; score=0; greetCD=0; keys={}; particles=[]; bubbles=[]; timerAcc=0;
+}
+
+// ─── Math helper ────────────────────────────────────────────────────
+function dist(ax,ay,bx,by){ return Math.hypot(bx-ax,by-ay); }
+
+// ─── Drawing helpers ────────────────────────────────────────────────
+function roundRect(x,y,w,h,r){
+  cx.beginPath();
+  cx.moveTo(x+r,y);
+  cx.lineTo(x+w-r,y); cx.arcTo(x+w,y,x+w,y+r,r);
+  cx.lineTo(x+w,y+h-r); cx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  cx.lineTo(x+r,y+h); cx.arcTo(x,y+h,x,y+h-r,r);
+  cx.lineTo(x,y+r); cx.arcTo(x,y,x+r,y,r);
+  cx.closePath();
+}
+
+function drawStick(x, y, col, scale=1, waving=false, happy=false) {
+  cx.save();
+  cx.translate(x, y);
+  cx.scale(scale, scale);
+  cx.strokeStyle = col;
+  cx.fillStyle   = col;
+  cx.lineWidth   = 2.8;
+  cx.lineCap     = 'round';
+
+  // Head
+  cx.beginPath(); cx.arc(0,-28,10,0,Math.PI*2); cx.stroke();
+
+  // Eyes
+  cx.beginPath(); cx.arc(-3.5,-30,1.8,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(3.5,-30,1.8,0,Math.PI*2); cx.fill();
+
+  // Mouth
+  cx.lineWidth = 2;
+  cx.beginPath();
+  if (happy) { cx.arc(0,-26,4,0.1,Math.PI-0.1); }
+  else        { cx.moveTo(-3.5,-25); cx.lineTo(3.5,-25); }
+  cx.stroke();
+  cx.lineWidth = 2.8;
+
+  // Body
+  cx.beginPath(); cx.moveTo(0,-18); cx.lineTo(0,5); cx.stroke();
+
+  // Legs
+  cx.beginPath(); cx.moveTo(0,5); cx.lineTo(-10,25); cx.stroke();
+  cx.beginPath(); cx.moveTo(0,5); cx.lineTo(10,25); cx.stroke();
+
+  // Left arm
+  cx.beginPath(); cx.moveTo(0,-10); cx.lineTo(-14,2); cx.stroke();
+
+  // Right arm (wave when greeting)
+  if (waving) {
+    const a = Math.sin(Date.now()*0.012)*0.7 - 1.0;
+    cx.save(); cx.translate(0,-10); cx.rotate(a);
+    cx.beginPath(); cx.moveTo(0,0); cx.lineTo(14,10); cx.stroke();
+    cx.restore();
+  } else {
+    cx.beginPath(); cx.moveTo(0,-10); cx.lineTo(14,2); cx.stroke();
+  }
+
+  cx.restore();
+}
+
+function drawHearts(x, y, filled, total=3) {
+  for (let i=0; i<total; i++) {
+    cx.font = '13px serif';
+    cx.textAlign = 'center';
+    cx.fillStyle = i < filled ? '#ff4757' : 'rgba(255,255,255,0.18)';
+    cx.fillText('♥', x - (total-1)*8 + i*16, y);
+  }
+}
+
+function drawShadow(x, y) {
+  cx.save();
+  cx.fillStyle = 'rgba(0,0,0,0.2)';
+  cx.beginPath(); cx.ellipse(x,y+26,13,5,0,0,Math.PI*2); cx.fill();
+  cx.restore();
+}
+
+// ─── Particles & Bubbles ────────────────────────────────────────────
+function addParticles(x, y, sym, n=5) {
+  for (let i=0; i<n; i++)
+    particles.push({ x, y,
+      vx:(Math.random()-.5)*3.5, vy:-Math.random()*3.5-0.5,
+      life:1, sym, size:14+Math.random()*8,
+      col:`hsl(${40+Math.random()*40},100%,65%)`
+    });
+}
+function addBubble(x, y, text) {
+  bubbles.push({ x, y, text, life:1.8 });
+}
+
+function tickParticles(dt) {
+  particles = particles.filter(p=>p.life>0);
+  for (const p of particles) {
+    p.x+=p.vx; p.y+=p.vy; p.vy+=0.06; p.life-=dt/1200;
+  }
+}
+function tickBubbles(dt) {
+  bubbles = bubbles.filter(b=>b.life>0);
+  for (const b of bubbles) { b.y-=0.4; b.life-=dt/1500; }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    cx.save(); cx.globalAlpha=p.life;
+    cx.fillStyle=p.col; cx.font=`${p.size}px serif`;
+    cx.textAlign='center'; cx.fillText(p.sym,p.x,p.y);
+    cx.restore();
+  }
+}
+function drawBubbles() {
+  for (const b of bubbles) {
+    cx.save(); cx.globalAlpha=Math.min(b.life,1);
+    cx.font='bold 13px sans-serif';
+    const tw = cx.measureText(b.text).width;
+    const bw=tw+22, bh=26, bx=b.x-bw/2, by=b.y-bh;
+    cx.fillStyle='#fff'; cx.strokeStyle='#888'; cx.lineWidth=1.5;
+    roundRect(bx,by,bw,bh,7); cx.fill(); cx.stroke();
+    cx.fillStyle='#333'; cx.textAlign='center'; cx.fillText(b.text,b.x,b.y-7);
+    cx.restore();
+  }
+}
+
+// ─── Update ─────────────────────────────────────────────────────────
+function update(dt) {
+  if (state!=='play') return;
+
+  // Timer
+  timerAcc += dt;
+  if (timerAcc >= 1000) { timer -= Math.floor(timerAcc/1000); timerAcc %= 1000; }
+  if (timer <= 0) { timer=0; endGame(); return; }
+
+  // Player move
+  const spd = 3.2;
+  let dx=0, dy=0;
+  if (keys['ArrowLeft']||keys['a']||keys['A']) dx=-spd;
+  if (keys['ArrowRight']||keys['d']||keys['D']) dx=spd;
+  if (keys['ArrowUp']||keys['w']||keys['W']) dy=-spd;
+  if (keys['ArrowDown']||keys['s']||keys['S']) dy=spd;
+  if (dx&&dy) { dx*=0.707; dy*=0.707; }
+  player.x = Math.max(30, Math.min(W-30, player.x+dx));
+  player.y = Math.max(68, Math.min(H-80, player.y+dy));
+
+  // Greet CD
+  if (greetCD>0) greetCD-=dt/1000;
+
+  // Greet action
+  if (keys[' '] && greetCD<=0) {
+    keys[' ']=false;
+    greetCD=1.4;
+    player.greeting=true; player.gT=0.7;
+    addBubble(player.x, player.y-46, GREETS[Math.random()*GREETS.length|0]);
+    addParticles(player.x, player.y-20, '✨', 3);
+
+    for (const n of npcs) {
+      if (dist(player.x,player.y,n.x,n.y)<85 && n.friendship<n.max) {
+        n.friendship++;
+        n.greeting=true; n.gT=1.3;
+        score+=10;
+        addBubble(n.x, n.y-46, RESPS[Math.random()*RESPS.length|0]);
+        addParticles(n.x, n.y-20, '♥', 5);
+        if (n.friendship>=n.max) { score+=20; addParticles(n.x, n.y-20,'★',7); }
+      }
+    }
+  }
+
+  // Player greet timer
+  if (player.gT>0) { player.gT-=dt/1000; if(player.gT<=0) player.greeting=false; }
+
+  // NPC wander
+  for (const n of npcs) {
+    n.wT-=dt/1000;
+    if (n.wT<=0) { n.angle+=(Math.random()-.5)*1.8; n.wT=1+Math.random()*2; }
+    const spd2 = n.friendship>=n.max ? 0.35 : 0.9;
+    n.x = Math.max(30,Math.min(W-30, n.x+Math.cos(n.angle)*spd2));
+    n.y = Math.max(68,Math.min(H-80, n.y+Math.sin(n.angle)*spd2));
+    if (n.x<=30||n.x>=W-30) n.angle=Math.PI-n.angle;
+    if (n.y<=68||n.y>=H-80) n.angle=-n.angle;
+    if (n.gT>0) { n.gT-=dt/1000; if(n.gT<=0) n.greeting=false; }
+  }
+
+  tickParticles(dt);
+  tickBubbles(dt);
+}
+
+// ─── Draw ───────────────────────────────────────────────────────────
+function draw() {
+  if (state!=='play') return;
+
+  // Background
+  const bg = cx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#0d2137'); bg.addColorStop(1,'#1a3a1a');
+  cx.fillStyle=bg; cx.fillRect(0,0,W,H);
+
+  // Stars
+  cx.fillStyle='rgba(255,255,255,0.55)';
+  for (let i=0;i<60;i++) {
+    cx.beginPath();
+    cx.arc((i*137.5)%W,(i*93.7)%(H*0.45),0.6+(i%3)*0.4,0,Math.PI*2);
+    cx.fill();
+  }
+
+  // Ground
+  cx.fillStyle='#2a4d1c'; cx.fillRect(0,H-55,W,55);
+  cx.fillStyle='#3a6626';
+  for (let i=0;i<W;i+=28) {
+    const h=8+Math.sin(i*0.13)*4;
+    cx.beginPath(); cx.moveTo(i,H-55); cx.lineTo(i+14,H-55-h); cx.lineTo(i+28,H-55); cx.fill();
+  }
+
+  // Greet radius
+  if (greetCD<=0) {
+    cx.save(); cx.strokeStyle='rgba(255,215,0,0.25)'; cx.lineWidth=1.5;
+    cx.setLineDash([6,5]);
+    cx.beginPath(); cx.arc(player.x,player.y,85,0,Math.PI*2); cx.stroke();
+    cx.restore();
+  }
+
+  // NPCs
+  for (const n of npcs) {
+    drawShadow(n.x,n.y);
+    drawStick(n.x,n.y,n.color,1,n.greeting,n.friendship>0);
+    drawHearts(n.x,n.y-54,n.friendship,n.max);
+  }
+
+  // Player
+  drawShadow(player.x,player.y);
+  drawStick(player.x,player.y,'#ffd700',1.1,player.greeting,true);
+  cx.fillStyle='rgba(255,215,0,0.85)'; cx.font='bold 11px sans-serif';
+  cx.textAlign='center'; cx.fillText('あなた',player.x,player.y-54);
+
+  drawParticles();
+  drawBubbles();
+
+  // HUD
+  cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(0,0,W,46);
+
+  const tc = timer<=10?'#ff4757':'#ffd700';
+  cx.fillStyle=tc; cx.font='bold 22px sans-serif'; cx.textAlign='left';
+  cx.fillText(`⏱ ${Math.ceil(timer)}s`,18,32);
+
+  cx.fillStyle='#ffd700'; cx.textAlign='center';
+  cx.fillText(`♥ ${score}`,W/2,32);
+
+  cx.textAlign='right'; cx.font='12px sans-serif';
+  if (greetCD>0) {
+    cx.fillStyle='rgba(255,120,120,0.9)';
+    cx.fillText(`クールダウン ${greetCD.toFixed(1)}s`,W-16,32);
+  } else {
+    cx.fillStyle='rgba(255,255,255,0.55)';
+    cx.fillText('SPACE: 挨拶',W-16,32);
+  }
+}
+
+// ─── End ────────────────────────────────────────────────────────────
+function endGame() {
+  state='result';
+  document.getElementById('scr-result').classList.add('active');
+  document.getElementById('final-score').textContent=`${score}点`;
+  const maxS = npcs.reduce((s,n)=>s+n.max*10+20,0);
+  const r = score/maxS;
+  document.getElementById('result-msg').textContent =
+    r>=0.8 ? '友達の達人！全員と仲良くなれたね！' :
+    r>=0.5 ? 'なかなかの社交家！もっと仲良くなれそう！' :
+    r>=0.2 ? 'もう少し！積極的に挨拶してみよう！' :
+              '照れ屋さんだね！勇気を出して挨拶してみよう！';
+}
+
+// ─── Input ──────────────────────────────────────────────────────────
+document.addEventListener('keydown',e=>{
+  if (state !== 'play') return;
+  keys[e.key]=true;
+  if(e.key===' '||e.key.startsWith('Arrow')) e.preventDefault();
+});
+document.addEventListener('keyup',e=>{
+  if (state === 'play') keys[e.key]=false;
+});
+
+// ─── Buttons ────────────────────────────────────────────────────────
+document.getElementById('btn-start').addEventListener('click',()=>{
+  document.getElementById('scr-title').classList.remove('active');
+  state='play'; init();
+});
+document.getElementById('btn-retry').addEventListener('click',()=>{
+  document.getElementById('scr-result').classList.remove('active');
+  state='play'; init();
+});
+
+// ─── Loop ───────────────────────────────────────────────────────────
+function loop(ts) {
+  const dt = Math.min(ts-lastTs, 80);
+  lastTs = ts;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(ts=>{ lastTs=ts; loop(ts); });
+</script>
+</body>
+</html>
